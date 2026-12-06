@@ -29,6 +29,7 @@ contract BoundedVoxelVerse is Ownable {
     error NotRegisteredNPC();
     error InsufficientInventory();
     error BoundedExecutionFailed();
+    error ContextMismatch();
 
     // =============================================================
     // EVENTS
@@ -112,6 +113,8 @@ contract BoundedVoxelVerse is Ownable {
     ) external {
         // Verify seller is registered NPC
         if (!registeredNPCs[payload.target]) revert NotRegisteredNPC();
+        // The agent signed which item this payment is for
+        if (payload.context != purchaseContext(itemId)) revert ContextMismatch();
 
         // Execute through bounded executor (enforces policy + budget)
         executor.execute(intent, payload, callData, signature, rule, policyProof);
@@ -120,6 +123,11 @@ contract BoundedVoxelVerse is Ownable {
         inventory[intent.agentId][itemId] += 1;
 
         emit ItemPurchased(intent.agentId, payload.target, itemId, payload.amount);
+    }
+
+    /// @notice The `payload.context` an agent signs to buy `itemId` through boundedPurchase.
+    function purchaseContext(bytes32 itemId) public pure returns (bytes32) {
+        return keccak256(abi.encode(keccak256("BoundedVoxelVerse.boundedPurchase"), itemId));
     }
 
     // =============================================================

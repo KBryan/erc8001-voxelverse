@@ -106,7 +106,9 @@ contract BoundedAgentExecutorTest is Test {
         bytes32 pin,
         bytes32[] memory proof
     ) internal view returns (Call memory c) {
-        c.payload = BoundedAgentExecutor.BoundedPayload(ex.policyRoot(), target, asset, amount, keccak256(data));
+        c.payload = BoundedAgentExecutor.BoundedPayload(
+            ex.policyRoot(), target, asset, amount, keccak256(data), address(this), bytes32(0)
+        );
         c.intent = BoundedAgentExecutor.BoundedIntent(
             keccak256(abi.encode(c.payload)),
             uint64(block.timestamp + 3 days), // outlives a policy swap
@@ -526,6 +528,29 @@ contract BoundedAgentExecutorTest is Test {
     function test_constructor_rejects_zero_roles() public {
         vm.expectRevert(BoundedAgentExecutor.ZeroAddress.selector);
         new BoundedAgentExecutor(address(0), guardian, vault, root, new BoundedAgentExecutor.InitialBudget[](0));
+    }
+
+    // ------------------------------------------------------------------ caller binding
+
+    function test_only_the_signed_caller_can_submit() public {
+        Call memory c = _usdc(100e6); // payload.caller = this test contract
+        vm.prank(makeAddr("frontrunner"));
+        vm.expectRevert(BoundedAgentExecutor.WrongCaller.selector);
+        ex.execute(c.intent, c.payload, c.data, c.sig, c.rule, c.proof);
+        _run(c); // the named caller still can
+    }
+
+    function test_caller_and_context_are_signed() public {
+        Call memory c = _usdc(100e6);
+        address frontrunner = makeAddr("frontrunner");
+        c.payload.caller = frontrunner; // no longer matches the signed payloadHash
+        vm.prank(frontrunner);
+        vm.expectRevert(BoundedAgentExecutor.InvalidPayload.selector);
+        ex.execute(c.intent, c.payload, c.data, c.sig, c.rule, c.proof);
+
+        c = _usdc(100e6);
+        c.payload.context = keccak256("something else");
+        _expectRevert(c, BoundedAgentExecutor.InvalidPayload.selector);
     }
 
     // ------------------------------------------------------------------ reentrancy

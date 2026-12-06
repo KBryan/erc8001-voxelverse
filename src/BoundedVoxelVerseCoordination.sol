@@ -33,6 +33,7 @@ contract BoundedVoxelVerseCoordination is Ownable {
     error TargetMismatch();
     error AmountMismatch();
     error AssetMismatch();
+    error ContextMismatch();
 
     // =============================================================
     // EVENTS  
@@ -201,7 +202,8 @@ contract BoundedVoxelVerseCoordination is Ownable {
             uint256 price
         ) = abi.decode(coordinationData, (address, address, bytes32, uint256));
 
-        // Verify bounded payload matches coordination
+        // Verify bounded payload matches coordination; the agent signed the whole purchase
+        if (boundedPayload.context != coordinationContext(coordinationData)) revert ContextMismatch();
         if (boundedPayload.target != seller) revert TargetMismatch();
         if (boundedPayload.amount != price) revert AmountMismatch();
         if (boundedPayload.asset != address(paymentToken)) revert AssetMismatch();
@@ -238,6 +240,7 @@ contract BoundedVoxelVerseCoordination is Ownable {
         bytes32 itemId
     ) external {
         require(registeredNPCs[boundedPayload.target], "Not registered NPC");
+        if (boundedPayload.context != purchaseContext(itemId)) revert ContextMismatch();
 
         executor.execute(
             boundedIntent,
@@ -256,6 +259,19 @@ contract BoundedVoxelVerseCoordination is Ownable {
             itemId,
             boundedPayload.amount
         );
+    }
+
+    /// @notice The `payload.context` an agent signs for executeBoundedCoordination.
+    /// @dev Binds buyer, seller, item and price, so a participant cannot change who is credited.
+    function coordinationContext(bytes memory coordinationData) public pure returns (bytes32) {
+        return keccak256(
+            abi.encode(keccak256("BoundedVoxelVerseCoordination.executeBoundedCoordination"), coordinationData)
+        );
+    }
+
+    /// @notice The `payload.context` an agent signs to buy `itemId` through boundedPurchase.
+    function purchaseContext(bytes32 itemId) public pure returns (bytes32) {
+        return keccak256(abi.encode(keccak256("BoundedVoxelVerseCoordination.boundedPurchase"), itemId));
     }
 
     // =============================================================

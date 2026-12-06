@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+import {Test} from "forge-std/Test.sol";
+import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+import {BoundedAgentExecutor} from "../src/BoundedAgentExecutor.sol";
+import {BoundedVoxelVerse} from "../src/BoundedVoxelVerse.sol";
+import {BoundedVoxelVerseCoordination} from "../src/BoundedVoxelVerseCoordination.sol";
+import {IAgentCoordination} from "../src/IAgentCoordination.sol";
+
+contract GameToken is ERC20 {
+    constructor() ERC20("Test USD", "TUSD") {}
+
+    function mint(address to, uint256 amount) external {
+        _mint(to, amount);
+    }
+}
+
+/// @dev An agent intent signed for one game contract and one item cannot be spent elsewhere,
+///      nor redirected to another item or buyer through that game.
+contract BoundedGameBindingTest is Test {
+    BoundedAgentExecutor ex;
+    BoundedVoxelVerse game;
+    BoundedVoxelVerseCoordination coordGame;
+    GameToken usdc;
+
+    address coordination = makeAddr("coordination"); // ERC-8001 contract, mocked
+    address npc = makeAddr("npc");
+    address frontrunner = makeAddr("frontrunner");
+    address agent;
+    uint256 agentKey;
+
+    bytes32 constant SWORD = keccak256("sword");
+    bytes32 constant CROWN = keccak256("crown");
+    uint256 constant PRICE = 50e6;
+    bytes32 constant EMPTY_HASH = keccak256("");
+    bytes32 leaf;
+
+    struct Signed {
+        BoundedAgentExecutor.BoundedIntent intent;
+        BoundedAgentExecutor.BoundedPayload payload;
+        bytes sig;
+    }
+
+    function setUp() public {
+        vm.warp(1_700_000_000);
+        (agent, agentKey) = makeAddrAndKey("agent");
+        usdc = new GameToken();
+
+        // One-leaf tree: the root is the leaf and the proof is empty.
+        leaf = keccak256(
+            bytes.concat(
+                keccak256(abi.encode(keccak256("POLICY_LEAF_V2"), npc, address(usdc), 100e6, bytes4(0), EMPTY_HASH))
+            )
+        );
+        BoundedAgentExecutor.InitialBudget[] memory b = new BoundedAgentExecutor.InitialBudget[](1);
+        b[0] = BoundedAgentExecutor.InitialBudget(agent, address(usdc), 1_000e6);
+        ex = new BoundedAgentExecutor(makeAddr("gov"), makeAddr("guard"), makeAddr("vault"), leaf, b);
+        usdc.mint(address(ex), 10_000e6);
+
+        game = new BoundedVoxelVerse(address(usdc), address(ex));
+        game.registerNPC(npc, "Smith");
+        coordGame = new BoundedVoxelVerseCoordination(coordination, address(ex), address(usdc));
+        coordGame.registerNPC(npc, "Smith");
+    }
+
+    function _sign(address caller, bytes32 context) internal view returns (Signed memory s) {
+        s.payload = BoundedAgentExecutor.BoundedPayload(
+            ex.policyRoot(), npc, address(usdc), PRICE, EMPTY_HASH, caller, context
+        );
+        s.intent = BoundedAgentExecutor.BoundedIntent(
+            keccak256(abi.encode(s.payload)), uint64(block.timestamp + 1 hours), 1, agent, ex.policyEpoch()
+        );
+        bytes32 structHash = keccak256(
+            abi.encode(
+                keccak256(
+                    "BoundedIntent(bytes32 payloadHash,uint64 expiry,uint64 nonce,address agentId,uint256 policyEpoch)"
+                ),
+                s.intent.payloadHash,
+                s.intent.expiry,
+                s.intent.nonce,
+                s.intent.agentId,
+                s.intent.policyEpoch
+            )
+        );
+        (uint8 v, bytes32 r, bytes32 sg) =
+            vm.sign(agentKey, keccak256(abi.encodePacked("\x19\x01", ex.domainSeparator(), structHash)));
+        s.sig = abi.encodePacked(r, sg, v);
+    }
+
+    function _rule() internal pure returns (BoundedAgentExecutor.PolicyRule memory) {
+        return BoundedAgentExecutor.PolicyRule(100e6, EMPTY_HASH);
+    }
+
+    // ------------------------------------------------------------------ BoundedVoxelVerse
+
+    function test_game_purchase_credits_the_signed_item() public {
+        Signed memory s = _sign(address(game), game.purchaseContext(SWORD));
+        vm.prank(frontrunner); // anyone may relay it; only the signed outcome can happen
+        game.boundedPurchase(s.intent, s.payload, "", s.sig, _rule(), new bytes32[](0), SWORD);
+        assertEq(game.inventory(agent, SWORD), 1);
+        assertEq(usdc.balanceOf(npc), PRICE);
+    }
+
+    function test_intent_for_game_cannot_be_spent_directly() public {
+        Signed memory s = _sign(address(game), game.purchaseContext(SWORD));
+        vm.prank(frontrunner);
+        vm.expectRevert(BoundedAgentExecutor.WrongCaller.selector);
+        ex.execute(s.intent, s.payload, "", s.sig, _rule(), new bytes32[](0));
+        assertEq(usdc.balanceOf(npc), 0);
+    }
+
+    function test_game_rejects_a_different_item() public {
+        Signed memory s = _sign(address(game), game.purchaseContext(SWORD));
+        vm.prank(frontrunner);
+        vm.expectRevert(BoundedVoxelVerse.ContextMismatch.selector);
+        game.boundedPurchase(s.intent, s.payload, "", s.sig, _rule(), new bytes32[](0), CROWN);
+    }
+
+    function test_intent_for_one_game_cannot_run_through_another() public {
+        // Even with a context the other game accepts, the executor only takes it from `game`.
+        Signed memory s = _sign(address(game), coordGame.purchaseContext(SWORD));
+        vm.expectRevert(BoundedAgentExecutor.WrongCaller.selector);
+        coordGame.boundedPurchase(s.intent, s.payload, s.sig, _rule(), new bytes32[](0), SWORD);
+    }
+
+    // ------------------------------------------------------------------ BoundedVoxelVerseCoordination
+
+    function _mockReady(bytes32 intentHash, address participant) internal {
+        address[] memory participants = new address[](1);
+        participants[0] = participant;
+        vm.mockCall(
+            coordination,
+            abi.encodeCall(IAgentCoordination.getCoordinationStatus, (intentHash)),
+            abi.encode(
+                IAgentCoordination.Status.Ready, agent, participants, new address[](0), block.timestamp + 1 hours
+            )
+        );
+    }
+
+    function test_coordination_credits_the_signed_buyer_and_item() public {
+        bytes32 intentHash = keccak256("coordination");
+        bytes memory data = abi.encode(agent, npc, SWORD, PRICE);
+        _mockReady(intentHash, frontrunner);
+        Signed memory s = _sign(address(coordGame), coordGame.coordinationContext(data));
+
+        vm.prank(frontrunner);
+        coordGame.executeBoundedCoordination(intentHash, s.intent, s.payload, s.sig, _rule(), new bytes32[](0), data);
+        assertEq(coordGame.inventory(agent, SWORD), 1);
+    }
+
+    function test_participant_cannot_redirect_the_purchase() public {
+        bytes32 intentHash = keccak256("coordination");
+        _mockReady(intentHash, frontrunner);
+        Signed memory s = _sign(address(coordGame), coordGame.coordinationContext(abi.encode(agent, npc, SWORD, PRICE)));
+
+        // Same payment, but crediting the participant instead of the agent.
+        bytes memory redirected = abi.encode(frontrunner, npc, SWORD, PRICE);
+        vm.prank(frontrunner);
+        vm.expectRevert(BoundedVoxelVerseCoordination.ContextMismatch.selector);
+        coordGame.executeBoundedCoordination(
+            intentHash, s.intent, s.payload, s.sig, _rule(), new bytes32[](0), redirected
+        );
+    }
+
+    function test_coordination_simple_purchase_checks_item() public {
+        Signed memory s = _sign(address(coordGame), coordGame.purchaseContext(SWORD));
+        vm.expectRevert(BoundedVoxelVerseCoordination.ContextMismatch.selector);
+        coordGame.boundedPurchase(s.intent, s.payload, s.sig, _rule(), new bytes32[](0), CROWN);
+        coordGame.boundedPurchase(s.intent, s.payload, s.sig, _rule(), new bytes32[](0), SWORD);
+        assertEq(coordGame.inventory(agent, SWORD), 1);
+    }
+}

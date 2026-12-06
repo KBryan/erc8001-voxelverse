@@ -55,6 +55,15 @@ import {MerkleProof} from "@openzeppelin/contracts/utils/cryptography/MerkleProo
  * - Only standard ERC-20 tokens are supported
  * - Fee-on-transfer and rebasing tokens are NOT supported
  *
+ * Caller binding:
+ * - The agent signs `payload.caller`, and only that address can submit the intent.
+ *   Without it, anyone holding a signed intent could submit it directly and spend
+ *   the agent's budget and nonce outside the contract it was meant for (for example,
+ *   paying for an item that the game never credits).
+ * - The agent also signs `payload.context`, which the executor does not interpret.
+ *   The caller checks it against what it is about to do, such as which item it
+ *   credits, so a third party calling the caller cannot change that either.
+ *
  * Scope:
  * - Policy, budgets and roles are per deployment and per chain (the EIP-712
  *   domain binds chainid and this address). Nothing is synchronised across
@@ -75,6 +84,7 @@ contract BoundedAgentExecutor {
     error InvalidPolicyProof();
     error PolicyMismatch();
     error PolicyRootMismatch();
+    error WrongCaller();
     error BudgetExceeded();
     error AmountAboveLimit();
     error CalldataMismatch();
@@ -200,6 +210,8 @@ contract BoundedAgentExecutor {
         address asset;
         uint256 amount;
         bytes32 calldataHash;
+        address caller; // the only address that may submit this intent
+        bytes32 context; // opaque to the executor; checked by `caller`
     }
 
     /// @notice The policy-leaf fields not already carried by the payload and calldata.
@@ -240,7 +252,7 @@ contract BoundedAgentExecutor {
 
         _DOMAIN_SEPARATOR = keccak256(
             abi.encode(
-                _DOMAIN_TYPEHASH, keccak256("BoundedAgentExecutor"), keccak256("2"), block.chainid, address(this)
+                _DOMAIN_TYPEHASH, keccak256("BoundedAgentExecutor"), keccak256("3"), block.chainid, address(this)
             )
         );
     }
@@ -555,6 +567,7 @@ contract BoundedAgentExecutor {
         PolicyRule calldata rule,
         bytes32[] calldata policyProof
     ) external payable nonReentrant {
+        if (msg.sender != payload.caller) revert WrongCaller();
         if (paused) revert ExecutionPaused();
         if (agentPaused[intent.agentId]) revert AgentIsPaused();
 

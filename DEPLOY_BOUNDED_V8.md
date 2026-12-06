@@ -114,6 +114,11 @@ Where:
 
 `execute` takes a `PolicyRule {maxAmount, calldataHash}` with the proof.
 
+The signed payload names its `caller`, the only address that may submit it (for a game purchase, the
+game contract), and a `context` the caller checks: `BoundedVoxelVerse.purchaseContext(itemId)`, or
+`BoundedVoxelVerseCoordination.coordinationContext(coordinationData)` / `purchaseContext(itemId)`.
+The executor's EIP-712 domain version is `"3"`.
+
 ## Governance (V2)
 
 - Budgets are per agent **and per asset**, over any 24 hours (hour buckets; the check spans the
