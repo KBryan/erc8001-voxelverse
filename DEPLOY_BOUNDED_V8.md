@@ -121,6 +121,12 @@ game contract), and a `context` the caller checks: `BoundedVoxelVerse.purchaseCo
 `executeBoundedCoordination` takes the full ERC-8001 `CoordinationPayload` and only pays if its hash is
 the one stored at proposal (`AgentCoordination.getPayloadHash`), its type is `PURCHASE_COORD_V1`, and
 the paying agent is the buyer.
+
+`BoundedVoxelVerseCoordination` deploys its own `BoundedCoordination` (read it from `coordination()`).
+Agents propose and accept bounded purchases there, not on `VoxelVerseCoordination`. Only the game can
+execute it, and the game executes it before paying, which re-checks every acceptance and marks the
+coordination Executed: a coordination is paid for once, and no one else can use it up. Leave the
+payload's `conditionsHash` at zero; the game executes with empty `executionData`.
 The executor's EIP-712 domain version is `"3"`.
 
 ## Governance (V2)

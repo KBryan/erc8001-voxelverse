@@ -20,7 +20,6 @@ import "@openzeppelin/contracts/utils/cryptography/MerkleProof.sol";
 contract DeployBoundedV8 is Script {
     // V7 addresses
     address constant USDC = 0x1b075fAa8D7b86f2ccB2c87cC10b864271AA6fCd;
-    address constant VOXELVERSE_COORDINATION = 0xc5E3F06AbC4FD34Cc39D42b62064AA159CB4e8B5;
     address constant MERCHANT_NPC = 0x68781787951cA70f2D2B2B63dA6DA4C76d427483;
     address constant BLACKSMITH_NPC = 0xef9b836f672a4637cb0a8CD9D02b492bADc57Ef7;
     
@@ -87,13 +86,13 @@ contract DeployBoundedV8 is Script {
         );
         console.log("BoundedAgentExecutor:", address(executor));
         
-        // 2. Deploy BoundedVoxelVerseCoordination
+        // 2. Deploy BoundedVoxelVerseCoordination (deploys its own BoundedCoordination for consensus)
         BoundedVoxelVerseCoordination boundedCoord = new BoundedVoxelVerseCoordination(
-            VOXELVERSE_COORDINATION,
             address(executor),
             USDC
         );
         console.log("BoundedVoxelVerseCoordination:", address(boundedCoord));
+        console.log("  its BoundedCoordination:", address(boundedCoord.coordination()));
         
         // 3. Register NPCs
         boundedCoord.registerNPC(MERCHANT_NPC, "Merchant");

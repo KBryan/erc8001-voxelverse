@@ -3,6 +3,7 @@ pragma solidity ^0.8.20;
 
 import "./BoundedAgentExecutor.sol";
 import "./IAgentCoordination.sol";
+import "./BoundedCoordination.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
@@ -87,12 +88,13 @@ contract BoundedVoxelVerseCoordination is Ownable {
     // CONSTRUCTOR
     // =============================================================
 
+    /// @dev Deploys its own BoundedCoordination, which only this contract can execute. Agents propose
+    ///      and accept purchases there (see `coordination`).
     constructor(
-        address _coordination,
         address _executor,
         address _paymentToken
     ) Ownable(msg.sender) {
-        coordination = IAgentCoordination(_coordination);
+        coordination = IAgentCoordination(address(new BoundedCoordination(address(this))));
         executor = BoundedAgentExecutor(payable(_executor));
         paymentToken = IERC20(_paymentToken);
     }
@@ -139,8 +141,11 @@ contract BoundedVoxelVerseCoordination is Ownable {
         // 2b. The purchase is the one every participant accepted, and the agent signed for this coordination
         _verifyAgreedPurchase(intentHash, boundedIntent.agentId, boundedPayload.context, payload);
 
-        // 3. Mark as executed
+        // 3. Mark as executed, here and in the ERC-8001 contract. executeCoordination re-checks
+        //    expiry, the payload and every acceptance, and moves no funds; it makes this the only
+        //    execution of the coordination.
         executedCoordinations[intentHash] = true;
+        coordination.executeCoordination(intentHash, payload, "");
 
         // 4. Execute bounded purchase
         _executeBoundedPurchase(

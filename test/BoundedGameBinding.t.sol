@@ -7,7 +7,7 @@ import {BoundedAgentExecutor} from "../src/BoundedAgentExecutor.sol";
 import {BoundedVoxelVerse} from "../src/BoundedVoxelVerse.sol";
 import {BoundedVoxelVerseCoordination} from "../src/BoundedVoxelVerseCoordination.sol";
 import {IAgentCoordination} from "../src/IAgentCoordination.sol";
-import {VoxelVerseCoordination} from "../src/VoxelVerseCoordination.sol";
+import {BoundedCoordination} from "../src/BoundedCoordination.sol";
 
 contract GameToken is ERC20 {
     constructor() ERC20("Test USD", "TUSD") {}
@@ -25,7 +25,7 @@ contract BoundedGameBindingTest is Test {
     BoundedVoxelVerseCoordination coordGame;
     GameToken usdc;
 
-    VoxelVerseCoordination coordination; // real ERC-8001 contract
+    BoundedCoordination coordination; // the game's own ERC-8001 contract
     address npc;
     uint256 npcKey;
     address frontrunner = makeAddr("frontrunner");
@@ -63,8 +63,8 @@ contract BoundedGameBindingTest is Test {
 
         game = new BoundedVoxelVerse(address(usdc), address(ex));
         game.registerNPC(npc, "Smith");
-        coordination = new VoxelVerseCoordination(address(usdc));
-        coordGame = new BoundedVoxelVerseCoordination(address(coordination), address(ex), address(usdc));
+        coordGame = new BoundedVoxelVerseCoordination(address(ex), address(usdc));
+        coordination = BoundedCoordination(address(coordGame.coordination()));
         coordGame.registerNPC(npc, "Smith");
     }
 
@@ -136,6 +136,13 @@ contract BoundedGameBindingTest is Test {
     /// @dev The agent proposes and the NPC accepts, so the coordination is Ready.
     function _agree(bytes32 coordType, bytes memory data, uint64 nonce)
         internal
+        returns (bytes32, IAgentCoordination.CoordinationPayload memory)
+    {
+        return _agree(coordType, data, nonce, 1 hours);
+    }
+
+    function _agree(bytes32 coordType, bytes memory data, uint64 nonce, uint256 acceptFor)
+        internal
         returns (bytes32 intentHash, IAgentCoordination.CoordinationPayload memory payload)
     {
         payload = IAgentCoordination.CoordinationPayload(
@@ -156,7 +163,7 @@ contract BoundedGameBindingTest is Test {
         intentHash = coordination.proposeCoordination(intent, abi.encodePacked(r, sg, v), payload);
 
         IAgentCoordination.AcceptanceAttestation memory att = IAgentCoordination.AcceptanceAttestation(
-            intentHash, npc, 0, uint64(block.timestamp + 1 hours), bytes32(0), ""
+            intentHash, npc, 0, uint64(block.timestamp + acceptFor), bytes32(0), ""
         );
         (v, r, sg) = vm.sign(npcKey, coordination.getAcceptanceDigest(att));
         att.signature = abi.encodePacked(r, sg, v);
@@ -222,6 +229,47 @@ contract BoundedGameBindingTest is Test {
             _agree(PURCHASE, abi.encode(npc, npc, SWORD, PRICE), 1);
         Signed memory s = _sign(address(coordGame), coordGame.coordinationContext(h));
         vm.expectRevert(BoundedVoxelVerseCoordination.AgentNotBuyer.selector);
+        _executeAs(npc, h, s, p);
+    }
+
+    // ------------------------------------------------------------------ single execution
+
+    function test_coordination_is_executed_once() public {
+        (bytes32 h, IAgentCoordination.CoordinationPayload memory p) =
+            _agree(PURCHASE, abi.encode(agent, npc, SWORD, PRICE), 1);
+        Signed memory s = _sign(address(coordGame), coordGame.coordinationContext(h));
+        _executeAs(npc, h, s, p);
+
+        (IAgentCoordination.Status status,,,,) = coordination.getCoordinationStatus(h);
+        assertEq(uint8(status), uint8(IAgentCoordination.Status.Executed));
+
+        // Neither the ERC-8001 contract nor the game will run it again.
+        vm.expectRevert(IAgentCoordination.ERC8001_NotReady.selector);
+        coordination.executeCoordination(h, p, "");
+        vm.expectRevert(BoundedVoxelVerseCoordination.AlreadyExecuted.selector);
+        _executeAs(npc, h, s, p);
+        assertEq(usdc.balanceOf(npc), PRICE); // paid once
+    }
+
+    function test_only_the_game_can_execute_its_coordinations() public {
+        (bytes32 h, IAgentCoordination.CoordinationPayload memory p) =
+            _agree(PURCHASE, abi.encode(agent, npc, SWORD, PRICE), 1);
+        vm.prank(frontrunner);
+        vm.expectRevert(BoundedCoordination.NotGame.selector);
+        coordination.executeCoordination(h, p, "");
+
+        // Still Ready, so the purchase goes through.
+        Signed memory s = _sign(address(coordGame), coordGame.coordinationContext(h));
+        _executeAs(npc, h, s, p);
+        assertEq(coordGame.inventory(agent, SWORD), 1);
+    }
+
+    function test_expired_acceptance_blocks_execution() public {
+        (bytes32 h, IAgentCoordination.CoordinationPayload memory p) =
+            _agree(PURCHASE, abi.encode(agent, npc, SWORD, PRICE), 1, 10 minutes);
+        Signed memory s = _sign(address(coordGame), coordGame.coordinationContext(h));
+        vm.warp(block.timestamp + 10 minutes);
+        vm.expectRevert(abi.encodeWithSelector(IAgentCoordination.ERC8001_ExpiredAcceptance.selector, npc));
         _executeAs(npc, h, s, p);
     }
 

@@ -117,13 +117,14 @@ contract DeployBaseSepolia is Script {
         VoxelVerseCoordination standardCoord = new VoxelVerseCoordination(address(usdc));
         console.log("VoxelVerseCoordination:", address(standardCoord));
 
-        // 6. Deploy INTEGRATED BoundedVoxelVerseCoordination (ERC-8001 + bounded execution)
+        // 6. Deploy INTEGRATED BoundedVoxelVerseCoordination (ERC-8001 + bounded execution).
+        //    It deploys its own BoundedCoordination for consensus; standardCoord stays separate.
         BoundedVoxelVerseCoordination integratedCoord = new BoundedVoxelVerseCoordination(
-            address(standardCoord),  // ERC-8001 coordination for consensus
             address(executor),       // BoundedAgentExecutor for guardrails
             address(usdc)
         );
         console.log("BoundedVoxelVerseCoordination:", address(integratedCoord));
+        console.log("  its BoundedCoordination:", address(integratedCoord.coordination()));
 
         // 7. Deploy NPC Factory
         NPCFactory npcFactory = new NPCFactory();
