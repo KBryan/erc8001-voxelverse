@@ -290,6 +290,11 @@ contract AgentCoordination is IAgentCoordination {
         return DOMAIN_SEPARATOR;
     }
 
+    /// @notice IAgentCoordinationPayload: the payload hash committed at proposal.
+    function getPayloadHash(bytes32 intentHash) external view returns (bytes32) {
+        return _intents[intentHash].payloadHash;
+    }
+
     function hashPayload(CoordinationPayload calldata p) external pure returns (bytes32) {
         return _payloadHash(p);
     }

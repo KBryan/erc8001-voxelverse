@@ -136,3 +136,15 @@ interface IAgentCoordination {
 
     function getAgentNonce(address agent) external view returns (uint64);
 }
+
+/**
+ * @title IAgentCoordinationPayload
+ * @notice Extension of this implementation, not part of the ERC-8001 interface: lets an external
+ *         executor check a payload against the one every participant accepted.
+ */
+interface IAgentCoordinationPayload {
+    /// @notice The payload hash committed when `intentHash` was proposed (zero if unknown).
+    function getPayloadHash(bytes32 intentHash) external view returns (bytes32);
+
+    function hashPayload(IAgentCoordination.CoordinationPayload calldata p) external pure returns (bytes32);
+}

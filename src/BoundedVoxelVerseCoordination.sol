@@ -34,6 +34,8 @@ contract BoundedVoxelVerseCoordination is Ownable {
     error AmountMismatch();
     error AssetMismatch();
     error ContextMismatch();
+    error PayloadMismatch();
+    error AgentNotBuyer();
 
     // =============================================================
     // EVENTS  
@@ -117,7 +119,7 @@ contract BoundedVoxelVerseCoordination is Ownable {
      * @param agentSignature Agent's signature on boundedIntent
      * @param rule Policy-leaf fields (maxAmount, calldataHash) for the leaf being proven
      * @param policyProof Merkle proof that operation is allowed
-     * @param coordinationData Original coordination data (for decoding purchase info)
+     * @param payload The ERC-8001 payload every participant accepted; its hash must match the proposal
      */
     function executeBoundedCoordination(
         bytes32 intentHash,
@@ -126,13 +128,16 @@ contract BoundedVoxelVerseCoordination is Ownable {
         bytes calldata agentSignature,
         BoundedAgentExecutor.PolicyRule calldata rule,
         bytes32[] calldata policyProof,
-        bytes calldata coordinationData
+        IAgentCoordination.CoordinationPayload calldata payload
     ) external {
         // 1. Check not already executed
         if (executedCoordinations[intentHash]) revert AlreadyExecuted();
 
         // 2. Verify consensus and get participants
         _verifyConsensus(intentHash);
+
+        // 2b. The purchase is the one every participant accepted, and the agent signed for this coordination
+        _verifyAgreedPurchase(intentHash, boundedIntent.agentId, boundedPayload.context, payload);
 
         // 3. Mark as executed
         executedCoordinations[intentHash] = true;
@@ -144,7 +149,7 @@ contract BoundedVoxelVerseCoordination is Ownable {
             agentSignature,
             rule,
             policyProof,
-            coordinationData
+            payload.coordinationData
         );
 
         emit BoundedCoordinationExecuted(
@@ -184,6 +189,25 @@ contract BoundedVoxelVerseCoordination is Ownable {
     }
 
     /**
+     * @notice Bind the bounded execution to the ERC-8001 coordination it claims to execute
+     * @dev Without this, a participant could pair a ready coordination with purchase data no one
+     *      agreed to, or with the agent's bounded intent for a different coordination.
+     */
+    function _verifyAgreedPurchase(
+        bytes32 intentHash,
+        address agent,
+        bytes32 context,
+        IAgentCoordination.CoordinationPayload calldata payload
+    ) internal view {
+        IAgentCoordinationPayload c = IAgentCoordinationPayload(address(coordination));
+        if (c.hashPayload(payload) != c.getPayloadHash(intentHash)) revert PayloadMismatch();
+        if (payload.coordinationType != PURCHASE_TYPE) revert InvalidCoordinationType();
+        if (context != coordinationContext(intentHash)) revert ContextMismatch();
+        (address buyer,,,) = abi.decode(payload.coordinationData, (address, address, bytes32, uint256));
+        if (buyer != agent) revert AgentNotBuyer(); // the buyer pays, from their own budget
+    }
+
+    /**
      * @notice Execute a bounded purchase through the executor
      */
     function _executeBoundedPurchase(
@@ -202,8 +226,7 @@ contract BoundedVoxelVerseCoordination is Ownable {
             uint256 price
         ) = abi.decode(coordinationData, (address, address, bytes32, uint256));
 
-        // Verify bounded payload matches coordination; the agent signed the whole purchase
-        if (boundedPayload.context != coordinationContext(coordinationData)) revert ContextMismatch();
+        // Verify bounded payload matches the agreed purchase
         if (boundedPayload.target != seller) revert TargetMismatch();
         if (boundedPayload.amount != price) revert AmountMismatch();
         if (boundedPayload.asset != address(paymentToken)) revert AssetMismatch();
@@ -262,11 +285,10 @@ contract BoundedVoxelVerseCoordination is Ownable {
     }
 
     /// @notice The `payload.context` an agent signs for executeBoundedCoordination.
-    /// @dev Binds buyer, seller, item and price, so a participant cannot change who is credited.
-    function coordinationContext(bytes memory coordinationData) public pure returns (bytes32) {
-        return keccak256(
-            abi.encode(keccak256("BoundedVoxelVerseCoordination.executeBoundedCoordination"), coordinationData)
-        );
+    /// @dev Binds the bounded intent to one ERC-8001 coordination, whose payload fixes buyer,
+    ///      seller, item and price.
+    function coordinationContext(bytes32 intentHash) public pure returns (bytes32) {
+        return keccak256(abi.encode(keccak256("BoundedVoxelVerseCoordination.executeBoundedCoordination"), intentHash));
     }
 
     /// @notice The `payload.context` an agent signs to buy `itemId` through boundedPurchase.

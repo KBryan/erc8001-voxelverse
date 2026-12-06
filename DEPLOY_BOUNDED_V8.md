@@ -116,7 +116,11 @@ Where:
 
 The signed payload names its `caller`, the only address that may submit it (for a game purchase, the
 game contract), and a `context` the caller checks: `BoundedVoxelVerse.purchaseContext(itemId)`, or
-`BoundedVoxelVerseCoordination.coordinationContext(coordinationData)` / `purchaseContext(itemId)`.
+`BoundedVoxelVerseCoordination.coordinationContext(intentHash)` / `purchaseContext(itemId)`.
+
+`executeBoundedCoordination` takes the full ERC-8001 `CoordinationPayload` and only pays if its hash is
+the one stored at proposal (`AgentCoordination.getPayloadHash`), its type is `PURCHASE_COORD_V1`, and
+the paying agent is the buyer.
 The executor's EIP-712 domain version is `"3"`.
 
 ## Governance (V2)
